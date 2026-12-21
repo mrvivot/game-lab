@@ -1,0 +1,46 @@
+name: Claude Code
+
+# Claude Code solo responde cuando mrvivot escribe @claude en un comentario
+# de un issue o de un PR. Nadie más puede dispararlo.
+on:
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: claude-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  claude:
+    if: >-
+      github.event.comment.user.login == 'mrvivot' &&
+      contains(github.event.comment.body, '@claude')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Environment limitado a la rama main: ahí vive ANTHROPIC_API_KEY.
+    environment: claude-main
+    # Sin "workflows": Claude no puede modificar .github/.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 25
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(npm test:*),Bash(npm run build:*),Bash(npm run test:*)"
