@@ -4,7 +4,7 @@
 import { centroDeCelda } from '../logic/geometria';
 import type { Layout } from '../logic/geometria';
 import type { EstadoPartida } from '../logic/partida';
-import type { Player, ThreatInfo } from '../logic/types';
+import type { Coord, Player, ThreatInfo } from '../logic/types';
 
 export const COLOR_JUGADOR: Record<Player, string> = { X: '#60A5FA', O: '#FB7185' };
 const COLOR_FONDO = '#1e2127';
@@ -14,6 +14,7 @@ const COLOR_HOSHI = '#475569';
 const COLOR_FOUR = 'rgba(245, 158, 11, 0.16)';
 const COLOR_OPEN_FOUR = 'rgba(245, 158, 11, 0.32)';
 const COLOR_ULTIMA = 'rgba(148, 163, 184, 0.18)';
+const COLOR_PISTA = '#34D399';
 
 function puntosHoshi(n: number): Array<[number, number]> {
   const centro = Math.floor(n / 2);
@@ -31,7 +32,8 @@ export function dibujarTablero(
   ctx: CanvasRenderingContext2D,
   estado: EstadoPartida,
   layout: Layout,
-  amenazas: ThreatInfo[]
+  amenazas: ThreatInfo[],
+  pista: Coord | null = null
 ): void {
   const n = estado.tablero.length;
   const { celda, origenX, origenY } = layout;
@@ -105,6 +107,21 @@ export function dibujarTablero(
       celda - 2 * m,
       celda - 2 * m
     );
+  }
+
+  // Pista: anillo punteado en la casilla sugerida (solo si sigue vacía).
+  if (pista && estado.tablero[pista.row]?.[pista.col] === null) {
+    const { x, y } = centroDeCelda(pista.row, pista.col, layout);
+    ctx.save();
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.18)';
+    ctx.fillRect(origenX + pista.col * celda, origenY + pista.row * celda, celda, celda);
+    ctx.strokeStyle = COLOR_PISTA;
+    ctx.lineWidth = Math.max(2, celda * 0.07);
+    ctx.setLineDash([Math.max(3, celda * 0.12), Math.max(2, celda * 0.08)]);
+    ctx.beginPath();
+    ctx.arc(x, y, celda * 0.32, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // Línea ganadora de extremo a extremo.
