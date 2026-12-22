@@ -1,6 +1,8 @@
-// Pantalla de Quinto (modo local, 15x15): crea su propio canvas dentro del
-// contenedor de la Sala, traduce puntero a celda con geometria.ts y dibuja.
-// Las reglas salen de logic/partida.ts; acá no se decide nada del juego.
+// Pantalla de Quinto: primero el menú de configuración y después la partida
+// (modo cpu o local). Crea su propio canvas dentro del contenedor de la Sala,
+// traduce puntero a celda con geometria.ts y dibuja. Las reglas salen de
+// logic/partida.ts y la jugada de la CPU de logic/ia.ts; acá solo se maneja
+// la semilla del azar, la espera de la CPU y la entrada.
 import {
   acercar,
   alejar,
@@ -15,10 +17,21 @@ import type { Layout } from '../logic/geometria';
 import { aplicarJugada, crearPartida } from '../logic/partida';
 import type { EstadoPartida } from '../logic/partida';
 import { detectThreats } from '../logic/rules';
-import type { GameConfig, ThreatInfo } from '../logic/types';
+import { getOpponent } from '../logic/board';
+import { pickBestMove } from '../logic/ia';
+import type { Rng } from '../logic/ia';
+import { isBoardFull } from '../logic/rules';
+import type { GameConfig, Player, ThreatInfo } from '../logic/types';
+import { crearRng } from './azar';
 import { COLOR_JUGADOR, dibujarTablero } from './dibujar';
+import { mostrarMenuConfig } from './menuConfig';
 
-const CONFIG: GameConfig = { mode: 'local', difficulty: 'medium', boardSize: 15, humanStartsAs: 'X' };
+/** Espera de la CPU (ms) en la primera jugada de la partida. */
+const ESPERA_CPU_PRIMERA = 340;
+/** Espera de la CPU (ms) en las demás jugadas: entre MIN y MAX. */
+const ESPERA_CPU_MIN = 420;
+const ESPERA_CPU_MAX = 610;
+const NOMBRE_DIFICULTAD = { easy: 'fácil', medium: 'media', hard: 'difícil' } as const;
 /** Distancia máxima (px) entre pointerdown y pointerup para contar como toque. */
 const UMBRAL_TOQUE = 8;
 
@@ -36,10 +49,16 @@ function boton(texto: string, alClic: () => void, titulo?: string): HTMLButtonEl
   return b;
 }
 
-function textoEstado(estado: EstadoPartida, amenazas: ThreatInfo[]): string {
-  if (estado.victoria) return `Gana ${estado.victoria.winner}`;
+function textoEstado(
+  estado: EstadoPartida,
+  amenazas: ThreatInfo[],
+  marcaCpu: Player | null,
+  cpuPensando: boolean
+): string {
+  const quien = (p: Player): string => (marcaCpu === null ? p : p === marcaCpu ? `${p} (CPU)` : `${p} (vos)`);
+  if (estado.victoria) return `Gana ${quien(estado.victoria.winner)}`;
   if (estado.empate) return 'Empate';
-  let texto = `Turno: ${estado.turno}`;
+  let texto = cpuPensando ? `Turno: ${quien(estado.turno)} · pensando…` : `Turno: ${quien(estado.turno)}`;
   if (amenazas.length > 0) {
     const partes = amenazas.map((a) => `${a.player} (${a.kind})`);
     texto += ` · Amenaza: ${[...new Set(partes)].join(', ')}`;
@@ -47,9 +66,37 @@ function textoEstado(estado: EstadoPartida, amenazas: ThreatInfo[]): string {
   return texto;
 }
 
-/** Monta Quinto en `raiz`. Devuelve una función para desmontarlo. */
+/**
+ * Monta Quinto en `raiz`: arranca en el menú de configuración. Devuelve una
+ * función para desmontarlo (cancela la espera de la CPU si la hay).
+ */
 export function montarQuinto(raiz: HTMLElement): () => void {
-  let estado = crearPartida(CONFIG);
+  let desmontarPartida: (() => void) | null = null;
+
+  function irAlMenu(): void {
+    desmontarPartida?.();
+    desmontarPartida = null;
+    mostrarMenuConfig(raiz, (config) => {
+      desmontarPartida = montarPartida(raiz, config, irAlMenu);
+    });
+  }
+
+  irAlMenu();
+
+  return () => {
+    desmontarPartida?.();
+    desmontarPartida = null;
+    raiz.replaceChildren();
+  };
+}
+
+/** Monta una partida con `config`. Devuelve una función para desmontarla. */
+function montarPartida(raiz: HTMLElement, config: GameConfig, alVolver: () => void): () => void {
+  const marcaCpu: Player | null = config.mode === 'cpu' ? getOpponent(config.humanStartsAs) : null;
+  let estado = crearPartida(config);
+  let rng: Rng = crearRng(Date.now());
+  let temporizador: ReturnType<typeof setTimeout> | null = null;
+  let cpuPensando = false;
   let amenazas: ThreatInfo[] = [];
   let zoom = ZOOM_INICIAL;
   let layout: Layout | null = null;
@@ -60,6 +107,14 @@ export function montarQuinto(raiz: HTMLElement): () => void {
   const titulo = document.createElement('h1');
   titulo.textContent = 'Quinto';
   titulo.style.margin = '0.5rem 0';
+
+  const subtitulo = document.createElement('p');
+  subtitulo.style.margin = '0';
+  subtitulo.style.opacity = '0.75';
+  subtitulo.textContent =
+    marcaCpu === null
+      ? `Dos jugadores · ${config.boardSize}×${config.boardSize}`
+      : `Contra la CPU (${NOMBRE_DIFICULTAD[config.difficulty]}) · ${config.boardSize}×${config.boardSize} · jugás con ${config.humanStartsAs}`;
 
   const estadoTexto = document.createElement('p');
   estadoTexto.setAttribute('aria-live', 'polite');
@@ -99,15 +154,17 @@ export function montarQuinto(raiz: HTMLElement): () => void {
   acciones.style.margin = '0.4rem 0 1rem';
   acciones.append(
     boton('Reiniciar partida', () => {
-      estado = crearPartida(CONFIG);
+      cancelarCpu();
+      estado = crearPartida(config);
+      rng = crearRng(Date.now());
       actualizar();
     }),
     boton('Volver al menú', () => {
-      location.hash = '';
+      alVolver();
     })
   );
 
-  raiz.append(titulo, estadoTexto, contenedor, controlesZoom, acciones);
+  raiz.append(titulo, subtitulo, estadoTexto, contenedor, controlesZoom, acciones);
 
   function dibujar(): void {
     // Vista = tamaño del contenedor sin bordes (offset* no cambia cuando aparecen scrollbars).
@@ -132,13 +189,52 @@ export function montarQuinto(raiz: HTMLElement): () => void {
 
   function actualizar(): void {
     amenazas = estado.victoria ? [] : detectThreats(estado.tablero);
-    estadoTexto.textContent = textoEstado(estado, amenazas);
+    programarCpu();
+    estadoTexto.textContent = textoEstado(estado, amenazas, marcaCpu, cpuPensando);
     estadoTexto.style.color =
       estado.victoria ? COLOR_JUGADOR[estado.victoria.winner] : estado.empate ? '#eee' : COLOR_JUGADOR[estado.turno];
     zoomTexto.textContent = `${Math.round(zoom * 100)}%`;
     botonMenos.disabled = zoom <= ZOOM_MIN;
     botonMas.disabled = zoom >= ZOOM_MAX;
     dibujar();
+  }
+
+  function cancelarCpu(): void {
+    if (temporizador !== null) clearTimeout(temporizador);
+    temporizador = null;
+    cpuPensando = false;
+  }
+
+  /** true si la partida sigue en curso, el tablero tiene lugar y le toca a la CPU. */
+  function turnoDeCpu(): boolean {
+    return (
+      marcaCpu !== null &&
+      estado.fase === 'en-curso' &&
+      estado.turno === marcaCpu &&
+      !isBoardFull(estado.tablero)
+    );
+  }
+
+  /** Si le toca a la CPU y no está pensando, agenda su jugada. */
+  function programarCpu(): void {
+    if (cpuPensando || !turnoDeCpu()) return;
+    const espera =
+      estado.jugadas.length === 0
+        ? ESPERA_CPU_PRIMERA
+        : ESPERA_CPU_MIN + Math.floor(rng() * (ESPERA_CPU_MAX - ESPERA_CPU_MIN + 1));
+    cpuPensando = true;
+    temporizador = setTimeout(() => {
+      temporizador = null;
+      cpuPensando = false;
+      // Se vuelve a comprobar justo antes de pedirle la jugada a la IA.
+      if (!turnoDeCpu() || marcaCpu === null) {
+        actualizar();
+        return;
+      }
+      const { row, col } = pickBestMove(estado.tablero, marcaCpu, config.difficulty, rng);
+      estado = aplicarJugada(estado, marcaCpu, row, col);
+      actualizar();
+    }, espera);
   }
 
   function cambiarZoom(nuevo: number): void {
@@ -179,6 +275,8 @@ export function montarQuinto(raiz: HTMLElement): () => void {
     if (!p || !layout) return;
     const celda = puntoACelda(p.x, p.y, layout, estado.tablero.length);
     if (!celda) return;
+    // En modo cpu solo juega el humano en su turno y con la CPU quieta.
+    if (marcaCpu !== null && (cpuPensando || estado.turno === marcaCpu)) return;
     const siguiente = aplicarJugada(estado, estado.turno, celda.row, celda.col);
     if (siguiente === estado) return; // ocupada o partida terminada: no hace nada
     estado = siguiente;
@@ -201,6 +299,7 @@ export function montarQuinto(raiz: HTMLElement): () => void {
   actualizar();
 
   return () => {
+    cancelarCpu();
     window.removeEventListener('resize', alRedimensionar);
     raiz.replaceChildren();
   };
