@@ -1,0 +1,6 @@
+{
+  "name": "Quinto — 5 en Raya Gigante",
+  "description": "Juego de 5 en raya (Gomoku) en tablero gigante interactivo con animaciones modernas, sonido táctil, modo 2 jugadores e inteligencia artificial.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
